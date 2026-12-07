@@ -138,3 +138,62 @@ def _run_pipeline(db: Session, project: Project, deployment: Deployment, get_sou
     finally:
         deployment.finished_at = datetime.now(timezone.utc)
         db.commit()
+
+
+class RestartError(Exception):
+    """User-facing reason a restart could not even be attempted."""
+
+
+_BUSY = (DeployStatus.pending, DeployStatus.cloning, DeployStatus.building, DeployStatus.starting)
+
+
+def restart_project(db: Session, project: Project) -> dict:
+    """Recreates the project's container from its last built image with the
+    project's *current* env vars, domain and plan limits — no rebuild, no
+    data loss (the /data volume is kept).
+
+    Works for projects in any state: running, crashed, auto-stopped or whose
+    last deploy was marked failed — exactly the cases where editing env vars
+    alone does not start anything. Returns {"ok", "status", "message", "log"}.
+    """
+    from app import config as _cfg, deployer, diagnose
+    from app.config import PLAN_MEM_LIMITS, PLAN_CPU_QUOTAS, DEFAULT_MEM_LIMIT, DEFAULT_CPU_QUOTA
+
+    deployments = sorted(project.deployments, key=lambda d: d.created_at or datetime.min, reverse=True)
+    if deployments and deployments[0].status in _BUSY:
+        raise RestartError("Сейчас идёт деплой — дождись его завершения")
+    built = next((d for d in deployments if d.image_tag), None)
+    if built is None:
+        raise RestartError("Проект ещё ни разу не собирался — сначала задеплой его")
+
+    owner_plan = project.owner.plan if project.owner else "free"
+    env = json.loads(project.env_json or "{}")
+    try:
+        container_id = deployer.run_container(
+            project.slug, built.image_tag, built.port or 8000, env,
+            mem_limit=PLAN_MEM_LIMITS.get(owner_plan, DEFAULT_MEM_LIMIT),
+            cpu_quota=PLAN_CPU_QUOTAS.get(owner_plan, DEFAULT_CPU_QUOTA),
+            custom_domain=project.custom_domain,
+        )
+    except deployer.DeployError as exc:
+        raise RestartError(str(exc))
+
+    built.container_id = container_id
+    stable, exit_code, tail = deployer.wait_for_stable(project.slug, _cfg.STARTUP_CHECK_SECONDS)
+    stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    if stable:
+        built.status = DeployStatus.running
+        built.log = (built.log or "") + f"→ [{stamp}] Перезапущен с актуальными переменными ✓\n"
+        db.commit()
+        return {"ok": True, "status": "running", "message": "Проект перезапущен", "log": ""}
+
+    hint = diagnose.hint_for(tail)
+    lines = [f"✗ [{stamp}] Перезапуск: контейнер упал сразу (код выхода {exit_code}). Последние строки лога:"]
+    lines += [f"    {line}" for line in tail.splitlines()[-15:]]
+    if hint:
+        lines.append(f"💡 {hint}")
+    deployer.stop_crashing(project.slug)
+    built.status = DeployStatus.failed
+    built.log = (built.log or "") + "\n".join(lines) + "\n"
+    db.commit()
+    return {"ok": False, "status": "failed", "message": hint or "Контейнер упал сразу после запуска — смотри логи", "log": tail[-1500:]}
