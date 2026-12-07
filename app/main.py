@@ -501,6 +501,21 @@ def _redeploy_running_container(db: Session, project: Project) -> None:
         pass  # best-effort — the change is saved regardless, will apply on next real deploy
 
 
+@app.post("/me/projects/{slug}/restart")
+def restart_my_project(slug: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Restart without rebuilding — applies edited env vars, and revives a
+    crashed / auto-stopped project once its cause has been fixed."""
+    project = db.query(Project).filter_by(slug=slug, owner_id=user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден или принадлежит другому пользователю")
+    _require_active_trial_or_paid(user)
+    from app import pipeline
+    try:
+        return pipeline.restart_project(db, project)
+    except pipeline.RestartError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 @app.delete("/me/projects/{slug}")
 def delete_my_project(slug: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = db.query(Project).filter_by(slug=slug, owner_id=user.id).first()
