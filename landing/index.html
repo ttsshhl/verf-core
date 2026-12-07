@@ -26,6 +26,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>
+  (function(){
+    var t = 'dark';
+    try{ var v = localStorage.getItem('verf_theme'); if(v === 'light' || v === 'dark') t = v; }catch(e){}
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
 <style>
   :root{
     --blue: #09318D;
@@ -439,6 +446,89 @@
   .fade{ background:linear-gradient(180deg, #07163F 0%, #061236 45%, #050D2A 100%); height:160px; }
   @media (max-width:640px){ h1{ font-size:40px; } }
 
+  /* ---------- light theme: soft, calm, readable ---------- */
+  html[data-theme="light"]{
+    --bg:#F5F8FC; --surface:#FFFFFF; --line:#DCE3EF; --paper:#EDF2FA;
+    --ink:#14213D; --ink-soft:#4F5D7A; --blue:#1B3F94;
+  }
+  html[data-theme="light"] body{ background:var(--bg); color:var(--ink); }
+  html[data-theme="light"] .hero{
+    color:var(--ink);
+    background:
+      radial-gradient(760px 440px at 50% 52%, rgba(90,130,235,.16), transparent 72%),
+      linear-gradient(180deg, #E8EEFB 0%, #EFF3FC 60%, #F5F8FC 100%);
+  }
+  html[data-theme="light"] .fade{ background:var(--bg); height:40px; }
+  html[data-theme="light"] .intro{ background:var(--bg); }
+  html[data-theme="light"] .logo{ color:var(--ink); }
+  html[data-theme="light"] .logo-text small{ color:var(--ink-soft); }
+  html[data-theme="light"] .nav-pill{ background:rgba(255,255,255,.75); border-color:var(--line); }
+  html[data-theme="light"] .nav-pill a{ color:var(--ink-soft); }
+  html[data-theme="light"] .nav-pill a:hover{ background:rgba(27,63,148,.07); color:var(--ink); }
+  html[data-theme="light"] .nav-pill a.active{ background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(20,33,61,.10); }
+  html[data-theme="light"] .btn-outline{ background:#fff; color:var(--blue); border-color:#BCC9E4; }
+  html[data-theme="light"] .btn-outline:hover{ background:var(--paper); }
+  html[data-theme="light"] .btn-line{ background:#fff; color:var(--blue); border-color:#BCC9E4; }
+  html[data-theme="light"] .btn-line:hover{ border-color:var(--blue); }
+  html[data-theme="light"] .btn-pink{ box-shadow:0 12px 30px -12px rgba(252,115,77,.7); }
+  html[data-theme="light"] h1{ color:var(--ink); }
+  html[data-theme="light"] h1 em{ color:#2B55C8; }
+  html[data-theme="light"] h2, html[data-theme="light"] .target h3{ color:#1B2F66; }
+  html[data-theme="light"] .sphere{ border-color:rgba(27,63,148,.14);
+    background:radial-gradient(circle at 50% 42%, rgba(80,120,230,.16) 0%, rgba(60,100,220,.08) 55%, rgba(60,100,220,0) 78%);
+    box-shadow:inset 0 0 60px rgba(120,160,240,.10), 0 0 80px rgba(90,130,235,.14); }
+  html[data-theme="light"] .globe *{ stroke:rgba(27,63,148,.16); }
+  html[data-theme="light"] .orb{ border-color:rgba(27,63,148,.12); }
+  html[data-theme="light"] .chip-in{ color:var(--ink-soft); background:rgba(255,255,255,.9); border-color:var(--line); box-shadow:0 6px 16px -10px rgba(20,33,61,.25); }
+  html[data-theme="light"] .chip-in i{ background:#5B7FDB; }
+  html[data-theme="light"] .intro .eyebrow, html[data-theme="light"] .section-tag{ background:#fff; border:1px solid var(--line); color:#2B55C8; }
+  html[data-theme="light"] .intro .lead, html[data-theme="light"] .intro .hero-note, html[data-theme="light"] .section-head p{ color:var(--ink-soft); }
+  html[data-theme="light"] .card, html[data-theme="light"] .card-left, html[data-theme="light"] .card-right, html[data-theme="light"] .card-mid{
+    background:#fff; color:var(--ink); border:1px solid var(--line); box-shadow:0 1px 2px rgba(20,33,61,.04), 0 18px 40px -24px rgba(20,33,61,.22); }
+  html[data-theme="light"] .card-mid h4, html[data-theme="light"] .card-left h4, html[data-theme="light"] .card-right h4{ color:var(--ink-soft); }
+  html[data-theme="light"] .card-mid p{ color:var(--ink-soft); }
+  html[data-theme="light"] .ring circle:first-child{ stroke:#E3E9F5; }
+  html[data-theme="light"] .ring circle:last-child{ stroke:var(--accent); }
+  html[data-theme="light"] .ring .num{ color:var(--ink); }
+  html[data-theme="light"] .term{ background:#101B3D; border-color:#101B3D; }
+  html[data-theme="light"] .proj li{ background:#F3F6FC; border-color:var(--line); }
+  html[data-theme="light"] .proj .pi{ background:#E3EAFA; color:#2B55C8; }
+  html[data-theme="light"] .proj .pn{ color:var(--ink); }
+  html[data-theme="light"] .proj .ps{ color:#0B7A55; }
+  html[data-theme="light"] .target, html[data-theme="light"] .plan{ background:#fff; border-color:var(--line); box-shadow:0 1px 2px rgba(20,33,61,.03); }
+  html[data-theme="light"] .target:hover{ box-shadow:0 18px 40px -22px rgba(27,63,148,.30); border-color:#C4D1EA; }
+  html[data-theme="light"] .target .icon{ background:#E3EAFA; color:#2B55C8; }
+  html[data-theme="light"] .plan.featured{ background:linear-gradient(180deg,#2552BF,#1B3F94); border-color:#1B3F94; color:#fff; box-shadow:0 30px 60px -30px rgba(27,63,148,.55); }
+  html[data-theme="light"] .plan li::before{ background-color:var(--accent-soft); }
+  html[data-theme="light"] .plan.featured li::before{ background-color:var(--accent); }
+  html[data-theme="light"] footer{ background:#E9EEF8; color:var(--ink); border-top:1px solid var(--line); }
+  html[data-theme="light"] footer p, html[data-theme="light"] footer .copy{ color:var(--ink-soft); }
+  html[data-theme="light"] footer .links a{ color:var(--ink-soft); }
+  html[data-theme="light"] #support-popup{ background:#fff; border-color:var(--line); box-shadow:0 14px 34px -12px rgba(20,33,61,.25); }
+  html[data-theme="light"] #support-popup a{ color:var(--blue); }
+  html[data-theme="light"] #support-btn{ background:var(--accent); color:var(--on-accent); border:none; box-shadow:0 10px 26px -10px rgba(252,115,77,.8); }
+
+  /* theme toggle */
+  .nav-actions{ display:flex; align-items:center; gap:10px; flex-shrink:0; }
+  .theme-toggle{ width:40px; height:40px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0;
+    background:rgba(255,255,255,.08); color:#fff; border:1px solid rgba(255,255,255,.35); transition:background .15s ease; }
+  .theme-toggle:hover{ background:rgba(255,255,255,.18); }
+  .theme-toggle:focus-visible{ outline:3px solid var(--accent); outline-offset:3px; }
+  .theme-toggle svg{ width:18px; height:18px; }
+  .theme-toggle .ic-sun{ display:none; }
+  html[data-theme="dark"] .theme-toggle .ic-sun{ display:block; }
+  html[data-theme="dark"] .theme-toggle .ic-moon{ display:none; }
+  html[data-theme="light"] .theme-toggle{ background:#fff; color:var(--blue); border-color:#BCC9E4; }
+  html[data-theme="light"] .theme-toggle:hover{ background:var(--paper); }
+  html, body, .hero, .card, .target, .plan, footer{ transition:background-color .2s, border-color .2s, color .2s; }
+
+  @media (max-width:480px){
+    .nav{ gap:10px; }
+    .logo-text small{ display:none; }
+    .nav-actions{ gap:8px; }
+    .nav .btn{ padding:9px 14px; font-size:13px; }
+    .theme-toggle{ width:36px; height:36px; }
+  }
   /* no text jump: show hero text only after the web font is ready */
   .js:not(.ready) .hero-body, .js:not(.ready) .nav{ opacity:0; }
   .hero-body, .nav{ transition:opacity .35s ease; }
@@ -500,7 +590,10 @@
         <a href="#targets">что развернуть</a>
         <a href="#pricing">тарифы</a>
       </nav>
-      <a href="https://cabinet.verfdeploy.ru" class="btn btn-outline">личный кабинет</a>
+      <div class="nav-actions">
+        <button type="button" class="theme-toggle" data-theme-toggle title="Сменить тему" aria-label="Сменить тему"><svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+        <a href="https://cabinet.verfdeploy.ru" class="btn btn-outline">личный кабинет</a>
+      </div>
     </div>
 
     <div class="hero-body" id="top">
@@ -701,6 +794,30 @@
     const widget = document.getElementById('support-widget');
     if(!widget.contains(e.target)) document.getElementById('support-popup').style.display = 'none';
   });
+</script>
+<script>
+  (function(){
+    function cur(){ return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'; }
+    function sync(){
+      var light = cur() === 'light';
+      document.querySelectorAll('[data-theme-toggle]').forEach(function(b){
+        b.setAttribute('aria-pressed', light ? 'true' : 'false');
+        b.title = light ? 'Тёмная тема' : 'Светлая тема';
+        b.setAttribute('aria-label', b.title);
+      });
+      var m = document.querySelector('meta[name="theme-color"]');
+      if(m) m.content = light ? '#E8EEFB' : '#050D2A';
+    }
+    document.addEventListener('click', function(e){
+      var b = e.target.closest && e.target.closest('[data-theme-toggle]');
+      if(!b) return;
+      var next = cur() === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', next);
+      try{ localStorage.setItem('verf_theme', next); }catch(err){}
+      sync();
+    });
+    sync();
+  })();
 </script>
 </body>
 </html>
