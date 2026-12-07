@@ -117,19 +117,13 @@ def test_crash_email_escapes_log_content(monkeypatch):
     assert "<script>" not in sent["html"] and "&lt;script&gt;" in sent["html"]
 
 
-def test_storage_hints_warn_about_shipped_db_file(tmp_path):
+def test_storage_hints_explain_persistence_for_code_projects(tmp_path):
     from app.pipeline import storage_hints
-    (tmp_path / "bot.db").write_bytes(b"x")
-    (tmp_path / "node_modules").mkdir()
-    (tmp_path / "node_modules" / "cache.db").write_bytes(b"x")
-    lines = storage_hints(tmp_path, "python")
-    assert "/data" in lines[0] and "DATA_DIR" in lines[0]
-    warnings = [l for l in lines if l.startswith("⚠️")]
-    assert len(warnings) == 1 and "bot.db" in warnings[0]
+    for kind in ("python", "node"):
+        lines = storage_hints(tmp_path, kind)
+        assert len(lines) == 1 and "DATA_DIR" in lines[0] and "сама" in lines[0]
 
 
-def test_storage_hints_silent_for_static_and_clean_projects(tmp_path):
+def test_storage_hints_silent_for_static(tmp_path):
     from app.pipeline import storage_hints
     assert storage_hints(tmp_path, "static") == []
-    lines = storage_hints(tmp_path, "node")
-    assert len(lines) == 1 and "/data" in lines[0]

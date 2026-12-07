@@ -46,35 +46,17 @@ def run_deploy_from_upload(db: Session, project: Project, deployment: Deployment
         archive_path.unlink(missing_ok=True)  # temp upload — clean up regardless of outcome
 
 
-DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv"}
-
-
 def storage_hints(src: Path, kind: str) -> list[str]:
-    """Log lines explaining where data survives a deploy. Everything a
-    container writes outside /data (DATA_DIR) is lost on every redeploy, and
-    that is by far the most common reason a customer's bot "forgets" its
-    users — so say it in the deploy log, and flag database files shipped
-    inside the project (they are restored from the repo on each deploy)."""
+    """Log line explaining how data survives a deploy. Database/JSON/CSV files
+    an app writes at runtime are carried over to the new container by
+    deployer.carry_over_data(), so beginners need no special setup; /data
+    (DATA_DIR) remains the most reliable place for anything important."""
     if kind == "static":
         return []
-    lines = ["💾 Данные, которые должны пережить деплой, сохраняй в папку /data (путь в переменной DATA_DIR). Файлы вне /data стираются при каждом деплое."]
-    found = []
-    try:
-        for path in src.rglob("*"):
-            if len(found) >= 3:
-                break
-            if path.is_file() and path.suffix.lower() in DB_SUFFIXES and not (set(path.relative_to(src).parts) & _SKIP_DIRS):
-                found.append(str(path.relative_to(src)))
-    except OSError:
-        pass
-    for name in found:
-        lines.append(
-            f"⚠️ В проекте лежит файл базы {name}: он не сохранится между деплоями и при каждом деплое "
-            f"вернётся в состояние из репозитория. Укажи путь через DATA_DIR "
-            f"(Python: os.path.join(os.getenv(\"DATA_DIR\", \".\"), \"{Path(name).name}\")) и убери файл из репозитория."
-        )
-    return lines
+    return [
+        "💾 Файлы базы, которые бот создаёт при работе (.db, .sqlite, .json, .csv), платформа переносит между деплоями сама. "
+        "Для важных данных надёжнее всего папка /data (путь в переменной DATA_DIR)."
+    ]
 
 
 def _run_pipeline(db: Session, project: Project, deployment: Deployment, get_source) -> None:

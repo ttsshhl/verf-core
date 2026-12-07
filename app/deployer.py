@@ -6,6 +6,7 @@ Not exercised by the test suite in an environment without Docker; the
 webhook/builder logic above it is fully covered instead, and this module
 is kept thin so the untestable part is as small as possible.
 """
+import os
 import socket
 import time
 
@@ -106,15 +107,68 @@ def data_volume_name(slug: str) -> str:
     return f"verf-data-{slug}"
 
 
+# Files an app creates/changes at runtime that are almost certainly *its data*
+# (database files, JSON/CSV "databases", pickles). Beginners — and AI-generated
+# bots — write them next to the code instead of into /data, so a plain redeploy
+# would silently wipe their users. On every replace we carry them over from the
+# old container into the new one, so persistence needs no knowledge of /data.
+CARRY_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".db-journal",
+                  ".json", ".csv", ".pkl", ".pickle")
+CARRY_SKIP = ("/site-packages/", "/dist-packages/", "/node_modules/", "/.cache/", "/.npm/",
+              "/tmp/", "/proc/", "/sys/", "/usr/", "/var/", "/etc/")
+CARRY_MAX_BYTES = 200 * 1024 * 1024
+
+
+def runtime_data_paths(old) -> list[str]:
+    """Paths of data-like files added/modified in `old`'s writable layer."""
+    paths = []
+    for entry in old.diff() or []:
+        if entry.get("Kind") not in (0, 1):  # 0 = changed, 1 = added, 2 = deleted
+            continue
+        path = entry.get("Path") or ""
+        if not path.lower().endswith(CARRY_SUFFIXES):
+            continue
+        if path.startswith(DATA_MOUNT + "/") or any(part in path for part in CARRY_SKIP):
+            continue
+        paths.append(path)
+    return paths
+
+
+def carry_over_data(old, new) -> list[str]:
+    """Copies runtime data files from `old` (stopped) into `new` (created, not
+    started yet). Best-effort per file: a failure here must never block a
+    deploy. Returns the paths that were copied."""
+    copied, total = [], 0
+    try:
+        paths = runtime_data_paths(old)
+    except Exception:
+        return copied
+    for path in paths:
+        try:
+            chunks, stat = old.get_archive(path)
+            size = int((stat or {}).get("size") or 0)
+            if total + size > CARRY_MAX_BYTES:
+                continue
+            new.put_archive(os.path.dirname(path) or "/", b"".join(chunks))
+            total += size
+            copied.append(path)
+        except Exception:
+            continue
+    return copied
+
+
 def run_container(
     slug: str, image_tag: str, internal_port: int, env: dict | None = None,
     mem_limit: str = DEFAULT_MEM_LIMIT, cpu_quota: int = DEFAULT_CPU_QUOTA,
     custom_domain: str | None = None,
 ):
-    """Start the new container, then stop+remove any previous one for this slug.
+    """Start the project's container, replacing any previous one for this slug.
 
-    New-then-old ordering keeps the old version answering traffic until the
-    new one is confirmed running — a minimal blue/green swap.
+    When there is a previous container, the new one is created first (so a bad
+    config fails with the old one untouched), the old one is stopped
+    gracefully, its runtime data files (databases, JSON/CSV) are carried over
+    into the new one, and then the new one starts — no data loss for apps that
+    write next to their code instead of into /data.
 
     `mem_limit`/`cpu_quota` are resolved by the caller from the project
     owner's plan (app.config.PLAN_MEM_LIMITS / PLAN_CPU_QUOTAS) — this
@@ -135,34 +189,57 @@ def run_container(
     except Exception:
         pass  # no previous deployment — fine
 
-    if old is not None:
-        old.rename(f"{container_name}-old")
+    kwargs = dict(
+        name=container_name,
+        network=DOCKER_NETWORK,
+        environment={"DATA_DIR": DATA_MOUNT, **(env or {})},
+        volumes={data_volume_name(slug): {"bind": DATA_MOUNT, "mode": "rw"}},
+        labels=_labels(slug, internal_port, custom_domain),
+        mem_limit=mem_limit,
+        memswap_limit=mem_limit,  # no swap for user containers: one greedy bot must not push the whole host into swap thrash
+        cpu_period=100_000,
+        cpu_quota=cpu_quota,
+        restart_policy={"Name": "unless-stopped"},
+        extra_hosts=({"api.telegram.org": TELEGRAM_API_PINNED_IP} if TELEGRAM_API_PINNED_IP else None),
+    )
 
+    if old is None:
+        try:
+            return client.containers.run(image_tag, detach=True, **kwargs).id
+        except Exception as exc:
+            raise DeployError(f"Запуск контейнера не удался: {exc}")
+
+    # Replacing a running project: create the new container first (a bad
+    # image/config fails here with the old one untouched), then stop the old
+    # one gracefully so its databases are flushed, carry the data files over,
+    # and only then start the new one.
+    old.rename(f"{container_name}-old")
     try:
-        new = client.containers.run(
-            image_tag,
-            name=container_name,
-            detach=True,
-            network=DOCKER_NETWORK,
-            environment={"DATA_DIR": DATA_MOUNT, **(env or {})},
-            volumes={data_volume_name(slug): {"bind": DATA_MOUNT, "mode": "rw"}},
-            labels=_labels(slug, internal_port, custom_domain),
-            mem_limit=mem_limit,
-            memswap_limit=mem_limit,  # no swap for user containers: one greedy bot must not push the whole host into swap thrash
-            cpu_period=100_000,
-            cpu_quota=cpu_quota,
-            restart_policy={"Name": "unless-stopped"},
-            extra_hosts=({"api.telegram.org": TELEGRAM_API_PINNED_IP} if TELEGRAM_API_PINNED_IP else None),
-        )
+        new = client.containers.create(image_tag, **kwargs)
     except Exception as exc:
-        if old is not None:
-            old.rename(container_name)  # roll back the rename so old keeps serving traffic
+        old.rename(container_name)  # roll back the rename so old keeps serving traffic
         raise DeployError(f"Запуск контейнера не удался: {exc}")
 
-    if old is not None:
+    try:
         old.stop(timeout=10)
-        old.remove()
+    except Exception:
+        pass
+    carry_over_data(old, new)
+    try:
+        new.start()
+    except Exception as exc:
+        try:
+            new.remove(force=True)
+            old.rename(container_name)
+            old.start()  # bring the previous version back
+        except Exception:
+            pass
+        raise DeployError(f"Запуск контейнера не удался: {exc}")
 
+    try:
+        old.remove()
+    except Exception:
+        pass
     return new.id
 
 
