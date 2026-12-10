@@ -154,3 +154,52 @@ def test_exited_container_without_restart_policy_still_alerts():
     dead = cont("norestart", "exited", 2); dead["policy"] = "no"
     run(st, snap(containers=[dead]), 0)
     assert run(st, snap(containers=[dead]), 60)
+
+
+def test_oom_queues_one_owner_email_per_day():
+    st = monitor.MonitorState()
+    s = snap(containers=[cont("hog", "running", 137, oom=True)])
+    run(st, s, 0)
+    assert st.oom_mails == []                      # not confirmed yet
+    run(st, s, 60)
+    assert st.oom_mails == [("hog", "u@x.ru", 256)]
+    st.oom_mails.clear()
+    run(st, s, 120)
+    run(st, s, 7 * 3600)                           # reminder to admin, but no second email
+    assert st.oom_mails == []
+    run(st, s, 25 * 3600)                          # a day later it is allowed again
+    assert len(st.oom_mails) == 1
+
+
+def test_oom_email_skipped_without_owner_email():
+    st = monitor.MonitorState()
+    c = cont("hog", "running", 137, oom=True)
+    c["owner"] = ""
+    run(st, snap(containers=[c]), 0)
+    run(st, snap(containers=[c]), 60)
+    assert st.oom_mails == []
+
+
+def test_oom_mail_offers_next_plan_and_survives_failure(monkeypatch):
+    from app import notifications
+    seen = {}
+    monkeypatch.setattr(notifications, "send_project_oom_email", lambda to, slug, mb, nxt: seen.update(a=(to, slug, mb, nxt)))
+    assert "отправлено письмо" in monitor.oom_mail("hog", "o@x.ru", 256)
+    assert seen["a"] == ("o@x.ru", "hog", 256, ("Pro", 2048, 490))
+    monitor.oom_mail("big", "o@x.ru", 8192)
+    assert seen["a"][3] is None
+
+    def boom(*a):
+        raise notifications.EmailError("smtp down")
+    monkeypatch.setattr(notifications, "send_project_oom_email", boom)
+    assert "не ушло" in monitor.oom_mail("hog", "o@x.ru", 256)
+
+
+def test_oom_email_is_escaped_and_mentions_upgrade(monkeypatch):
+    from app import notifications
+    sent = {}
+    monkeypatch.setattr(notifications, "send_email", lambda to, subj, body: sent.update(to=to, subj=subj, body=body))
+    notifications.send_project_oom_email("o@x.ru", "<b>x</b>", 256, ("Pro", 2048, 490))
+    assert "&lt;b&gt;" in sent["body"] and "2 ГБ" in sent["body"] and "490" in sent["body"]
+    notifications.send_project_oom_email("o@x.ru", "x", 8192, None)
+    assert "Взять больше памяти" not in sent["body"]
