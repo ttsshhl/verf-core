@@ -217,3 +217,30 @@ def send_project_crashed_email(to: str, slug: str, log_tail: str, hint: str | No
       <a href="https://cabinet.verfdeploy.ru" {_BTN}>Открыть кабинет</a>
     """)
     send_email(to, f"Проект {slug} остановлен: не удаётся запуститься", page)
+
+
+def send_project_oom_email(to: str, slug: str, mem_limit_mb: int, next_plan: tuple[str, int, int] | None = None) -> None:
+    """The bot was killed for exceeding its memory limit. `next_plan` is
+    (label, mem_mb, price_rub) of the next tariff up, or None if there is none."""
+    import html as _html
+    upgrade = ""
+    if next_plan:
+        label, mem_mb, price = next_plan
+        mem = f"{mem_mb // 1024} ГБ" if mem_mb >= 1024 else f"{mem_mb} МБ"
+        upgrade = (f'<p style="font-size: 14px; line-height: 1.6;"><b>2. Взять больше памяти.</b> '
+                   f'На тарифе {_html.escape(label)} под проект выделяется {mem} ({price} ₽/мес). '
+                   f'Сменить тариф можно в личном кабинете, проект после этого перезапустится сам.</p>')
+    page = _brand_wrapper(f"""
+      <h2 style="font-size: 20px; margin-bottom: 12px;">Проекту «{_html.escape(slug)}» не хватает памяти</h2>
+      <p style="font-size: 14px; line-height: 1.6;">
+        Проект превысил лимит памяти ({mem_limit_mb} МБ), и система принудительно остановила процесс.
+        Из-за этого бот может отвечать с перебоями или перезапускаться. Данные и сам проект не удалены.
+      </p>
+      <p style="font-size: 14px; line-height: 1.6;"><b>1. Снизить расход памяти.</b> Частые причины: большие файлы или
+      картинки, которые целиком читаются в память, огромные списки и кэши, которые никогда не очищаются,
+      много одновременных задач. Можно попросить ИИ-помощника: «найди, что в этом боте съедает память, и оптимизируй».</p>
+      {upgrade}
+      <p style="font-size: 14px; line-height: 1.6;">Если нужна помощь, напишите в поддержку в Telegram: <a href="https://t.me/houetoon">@houetoon</a>.</p>
+      <a href="https://cabinet.verfdeploy.ru" {_BTN}>Открыть кабинет</a>
+    """)
+    send_email(to, f"Проекту {slug} не хватает памяти", page)

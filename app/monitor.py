@@ -22,6 +22,7 @@ import time
 
 from app import alerts, config
 
+OOM_MAIL_COOLDOWN = 24 * 3600   # at most one "out of memory" email per project per day
 CONFIRM_PASSES = 2          # consecutive bad checks before the first alert
 REMIND_AFTER = 6 * 3600     # re-alert interval while a problem persists
 RESTART_WINDOW = 600        # seconds: restart-loop = RESTART_BURST restarts inside this window
@@ -117,6 +118,8 @@ class MonitorState:
         self.loop_ok_passes: dict[str, int] = {} # slug -> consecutive checks without looping (flicker tolerance)
         self.autostopped: set[str] = set()       # slugs we already stopped (until they run again)
         self.actions: list[tuple[str, str]] = [] # (slug, owner) to auto-stop, drained by the loop
+        self.oom_mailed: dict[str, float] = {}   # slug -> when its owner was last emailed about OOM
+        self.oom_mails: list[tuple[str, str, int]] = []  # (slug, owner, limit_mb) to email, drained by the loop
 
 
 def _problems(snap: dict, state: MonitorState, now: float) -> dict[str, str]:
@@ -205,6 +208,23 @@ def _track_crash_loops(snap: dict, bad: dict, state: MonitorState, now: float) -
             state.actions.append((slug, owners[slug]))
 
 
+def _queue_oom_mails(snap: dict, bad: dict, state: MonitorState, now: float) -> None:
+    """Queue one email to the owner of a project that keeps getting OOM-killed
+    (once the admin alert has been confirmed, at most once a day per project)."""
+    info = {c["slug"]: c for c in snap.get("containers", [])}
+    for key in bad:
+        if not key.startswith("oom:") or state.bad_passes.get(key, 0) < CONFIRM_PASSES:
+            continue
+        slug = key.split(":", 1)[1]
+        c = info.get(slug)
+        if not c or not c.get("owner") or "@" not in c["owner"]:
+            continue
+        if now - state.oom_mailed.get(slug, -OOM_MAIL_COOLDOWN) < OOM_MAIL_COOLDOWN:
+            continue
+        state.oom_mailed[slug] = now
+        state.oom_mails.append((slug, c["owner"], c["mem_limit_mb"]))
+
+
 def evaluate(snap: dict, state: MonitorState, now: float | None = None) -> list[str]:
     """Pure state machine: snapshot in, list of messages to send out."""
     now = time.time() if now is None else now
@@ -224,6 +244,7 @@ def evaluate(snap: dict, state: MonitorState, now: float | None = None) -> list[
             state.alerted_at[key] = now
 
     _track_crash_loops(snap, bad, state, now)
+    _queue_oom_mails(snap, bad, state, now)
 
     for key in list(state.bad_passes):
         if key in bad:
@@ -276,6 +297,22 @@ def _send(text: str) -> None:
         print(f"[monitor] оповещение не отправлено: {exc}")
 
 
+def oom_mail(slug: str, owner: str, limit_mb: int) -> str:
+    """Emails the owner that the project ran out of memory; returns the admin-facing line."""
+    from app import notifications
+    nxt = None
+    for plan, mem in config.PLAN_MEM_LIMITS.items():
+        mb = int(mem.rstrip("m"))
+        price = config.PLAN_PRICES_RUB.get(plan)
+        if mb > limit_mb and price and (nxt is None or mb < nxt[1]):
+            nxt = (plan.capitalize(), mb, price)
+    try:
+        notifications.send_project_oom_email(owner, slug, limit_mb, nxt)
+        return f"✉️ {slug}: владельцу ({owner}) отправлено письмо про нехватку памяти"
+    except notifications.EmailError as exc:
+        return f"✉️ {slug}: письмо про память не ушло ({exc})"
+
+
 async def monitor_loop(interval: int) -> None:
     """Runs forever inside the API process. Never raises."""
     state = MonitorState()
@@ -288,6 +325,9 @@ async def monitor_loop(interval: int) -> None:
             while state.actions:
                 slug, owner = state.actions.pop(0)
                 texts.append(await asyncio.to_thread(autostop, slug, owner))
+            while state.oom_mails:
+                slug, owner, limit_mb = state.oom_mails.pop(0)
+                texts.append(await asyncio.to_thread(oom_mail, slug, owner, limit_mb))
             if texts:
                 # One message per check, not one per problem: a host-wide event
                 # (memory pressure, docker restart) hits many projects at once.
