@@ -60,12 +60,26 @@ def clone_or_pull(slug: str, repo_url: str, branch: str = "main", token: str | N
     try:
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            _run(["git", "clone", "--branch", branch, "--depth", "1", repo_url, str(target)], env=env)
+            try:
+                _run(["git", "clone", "--branch", branch, "--depth", "1", repo_url, str(target)], env=env)
+            except BuildError as exc:
+                # The branch field defaults to "main", but plenty of repos use
+                # "master" (or something else). Instead of failing — with a
+                # misleading "repo is private" hint — fall back to the repo's
+                # own default branch.
+                if "remote branch" not in str(exc).lower():
+                    raise
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                _run(["git", "clone", "--depth", "1", repo_url, str(target)], env=env)
         else:
             _run(["git", "fetch", "origin", branch], cwd=target, env=env)
             _run(["git", "reset", "--hard", f"origin/{branch}"], cwd=target, env=env)
     except BuildError as exc:
         msg = str(exc)
+        if "remote branch" in msg.lower() or "couldn't find remote ref" in msg.lower():
+            raise BuildError(f"Ветка «{branch}» не найдена в репозитории. Укажите существующую ветку "
+                             f"(часто это main или master) и повторите деплой.\n" + msg) from None
         if "could not read Username" in msg or "Authentication failed" in msg or "not found" in msg.lower():
             hint = ("Не удалось получить доступ к репозиторию. Если он приватный — подключите GitHub "
                     "в кабинете (кнопка «Подключить GitHub») и повторите деплой; "
