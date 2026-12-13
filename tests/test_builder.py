@@ -259,3 +259,32 @@ def test_missing_branch_on_redeploy_gives_a_clear_message(tmp_path):
         builder.clone_or_pull("m2", f"file://{repo}", "nope")
     assert "Ветка «nope» не найдена" in str(exc.value)
     assert "приватный" not in str(exc.value)
+
+
+def test_dead_token_falls_back_to_anonymous_clone_for_public_repos(tmp_path, monkeypatch):
+    """A revoked OAuth token makes GitHub reject even public repos; retry without it."""
+    calls = []
+
+    def fake_run(cmd, cwd=None, env=None):
+        with_token = "AUTHORIZATION" in (env or {}).get("GIT_CONFIG_VALUE_0", "")
+        calls.append(("token" if with_token else "anon", cmd[1]))
+        if cmd[1] == "clone":
+            if with_token:
+                raise BuildError("Command failed: git clone\nfatal: could not read Username for 'https://github.com': terminal prompts disabled")
+            Path(cmd[-1]).mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, stdout="a" * 40 + "\n", stderr="")
+
+    monkeypatch.setattr(builder, "_run", fake_run)
+    sha = builder.clone_or_pull("pub1", "https://github.com/o/public.git", "main", token="dead-token")
+    assert sha == "a" * 40
+    assert calls[:2] == [("token", "clone"), ("anon", "clone")]
+
+
+def test_dead_token_on_private_repo_still_gets_the_reconnect_hint(monkeypatch):
+    def fake_run(cmd, cwd=None, env=None):
+        raise BuildError("Command failed: git clone\nfatal: could not read Username for 'https://github.com': terminal prompts disabled")
+
+    monkeypatch.setattr(builder, "_run", fake_run)
+    with pytest.raises(BuildError) as exc:
+        builder.clone_or_pull("priv2", "https://github.com/o/private.git", "main", token="dead-token")
+    assert "подключите GitHub" in str(exc.value)

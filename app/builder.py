@@ -53,11 +53,10 @@ def clone_or_pull(slug: str, repo_url: str, branch: str = "main", token: str | N
     repositories work. Returns the resolved commit SHA that was checked out.
     """
     target = project_dir(slug)
-    env = _git_auth_env(repo_url, token)
-    if env is None:
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    plain_env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    auth_env = _git_auth_env(repo_url, token)
 
-    try:
+    def sync(env: dict) -> None:
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -75,12 +74,27 @@ def clone_or_pull(slug: str, repo_url: str, branch: str = "main", token: str | N
         else:
             _run(["git", "fetch", "origin", branch], cwd=target, env=env)
             _run(["git", "reset", "--hard", f"origin/{branch}"], cwd=target, env=env)
+
+    def auth_failed(msg: str) -> bool:
+        return "could not read Username" in msg or "Authentication failed" in msg
+
+    try:
+        try:
+            sync(auth_env or plain_env)
+        except BuildError as exc:
+            # A revoked/expired OAuth token makes GitHub answer 401 even for PUBLIC
+            # repositories (a bad Authorization header is worse than none). Retry
+            # anonymously: public repos then deploy fine, private ones fail below
+            # with the "reconnect GitHub" hint.
+            if auth_env is None or not auth_failed(str(exc)):
+                raise
+            sync(plain_env)
     except BuildError as exc:
         msg = str(exc)
         if "remote branch" in msg.lower() or "couldn't find remote ref" in msg.lower():
             raise BuildError(f"Ветка «{branch}» не найдена в репозитории. Укажите существующую ветку "
                              f"(часто это main или master) и повторите деплой.\n" + msg) from None
-        if "could not read Username" in msg or "Authentication failed" in msg or "not found" in msg.lower():
+        if auth_failed(msg) or "not found" in msg.lower():
             hint = ("Не удалось получить доступ к репозиторию. Если он приватный — подключите GitHub "
                     "в кабинете (кнопка «Подключить GitHub») и повторите деплой; "
                     "если уже подключали — отключите и подключите заново, чтобы выдать доступ к приватным репозиториям.")
