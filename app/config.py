@@ -136,3 +136,6 @@ PASSWORD_RESET_TTL_MINUTES = int(os.getenv("VERF_PASSWORD_RESET_TTL_MINUTES", "3
 # --- Startup check / crash-loop handling ---
 STARTUP_CHECK_SECONDS = float(os.getenv("VERF_STARTUP_CHECK_SECONDS", "15"))
 CRASHLOOP_STOP_MINUTES = int(os.getenv("VERF_CRASHLOOP_STOP_MINUTES", "30"))   # 0 = never auto-stop
+
+# Start the first deploy right after a project is created from a Git repo (GitHub picker or URL).
+AUTO_DEPLOY_ON_CREATE = os.getenv("VERF_AUTO_DEPLOY_ON_CREATE", "1") not in ("0", "false", "False")

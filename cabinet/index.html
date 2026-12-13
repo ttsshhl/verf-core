@@ -834,6 +834,7 @@ function renderProjects(projects){
         </div>
         <a class="project-url" href="${p.url}" target="_blank" rel="noopener">${p.url.replace('https://','')}</a>
         <div class="project-actions">
+          ${p.repo_url ? '<button class="icon-btn" data-action="deploy-git" title="Забрать последний коммит из репозитория, собрать и запустить">▶ задеплоить</button>' : ''}
           <button class="icon-btn" data-action="restart" title="Перезапустить с актуальными переменными окружения, без пересборки">↻ перезапустить</button>
           <button class="icon-btn" data-action="toggle">детали</button>
           <button class="icon-btn" data-action="delete" style="color:var(--danger); border-color:var(--danger);">удалить</button>
@@ -943,6 +944,24 @@ document.getElementById('projects-list').addEventListener('click', async (e) => 
         box.innerHTML = `<span style="font-size:12.5px; color:var(--danger);">${err.message}</span>`;
       }
     }
+  }
+
+  if(e.target.dataset.action === 'deploy-git'){
+    const btn = e.target;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'запускаю…';
+    try{
+      await api(`/me/projects/${slug}/deploy-git`, {method: 'POST'});
+      showToast('Деплой запущен — ход сборки смотри в «деталях» проекта');
+      loadProjects();
+    }catch(err){
+      showToast(err.message, true);
+    }finally{
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+    return;
   }
 
   if(e.target.dataset.action === 'restart'){
@@ -1165,8 +1184,8 @@ document.getElementById('new-project-form').addEventListener('submit', async (e)
       showToast('Проект создан, деплой запущен — статус смотри в карточке ниже');
     }else{
       showToast(project.webhook_auto_configured
-        ? 'Проект создан — вебхук настроен автоматически, можно пушить'
-        : 'Проект создан — настрой вебхук на GitHub, детали в карточке ниже');
+        ? 'Проект создан, первый деплой запущен — дальше он будет обновляться при каждом push'
+        : 'Проект создан, первый деплой запущен. Чтобы обновлять по push, настрой вебхук (детали в карточке), либо жми «▶ задеплоить»');
     }
 
     document.getElementById('new-project-form').reset();
@@ -1333,6 +1352,12 @@ async function refreshGithubStatus(){
       }
     }catch(err){
       showToast(err.message, true);
+      if(/подключите github заново/i.test(err.message || '')){
+        // the server dropped a revoked token: show "Подключить GitHub" again
+        currentUser.github_connected = false;
+        currentUser.github_username = null;
+        refreshGithubStatus();
+      }
     }
   }else{
     connectBlock.style.display = 'block';

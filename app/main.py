@@ -244,11 +244,21 @@ def disconnect_github(user: User = Depends(get_current_user), db: Session = Depe
 
 
 @app.get("/me/github/repos", response_model=list[GithubRepoOut])
-def list_my_github_repos(user: User = Depends(get_current_user)):
+def list_my_github_repos(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if not user.github_token:
         raise HTTPException(status_code=400, detail="GitHub не подключён — сначала подключи аккаунт")
     try:
         repos = gh.list_repos(user.github_token)
+    except gh.GithubAuthError:
+        # The token was revoked (or the OAuth app removed) on GitHub's side. Forget it, so the
+        # cabinet offers "Подключить GitHub" again instead of failing on every load.
+        user.github_token = None
+        user.github_username = None
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail="Доступ к GitHub истёк или был отозван. Подключите GitHub заново.",
+        )
     except gh.GithubError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return [
@@ -274,7 +284,10 @@ def _require_active_trial_or_paid(user: User) -> None:
 
 
 @app.post("/me/projects", response_model=ProjectOut)
-def create_my_project(payload: ProjectCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_my_project(
+    payload: ProjectCreate, background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
     _require_active_trial_or_paid(user)
     if db.query(Project).filter_by(slug=payload.slug).first():
         raise HTTPException(status_code=409, detail="Проект с таким slug уже существует")
@@ -310,7 +323,47 @@ def create_my_project(payload: ProjectCreate, user: User = Depends(get_current_u
             project.webhook_auto_configured = True
             db.commit()
 
+    # A project from a Git repo used to wait for the first push before anything was
+    # deployed — beginners saw an empty "404" site and assumed the platform was broken.
+    # Start the first deploy right away (ZIP projects deploy via the upload that follows).
+    if repo_url and app_config.AUTO_DEPLOY_ON_CREATE:
+        _start_git_deploy(db, project, background_tasks)
+
     return _to_project_out(project)
+
+
+_ACTIVE_DEPLOY_STATUSES = (DeployStatus.pending, DeployStatus.cloning, DeployStatus.building, DeployStatus.starting)
+
+
+def _start_git_deploy(db: Session, project: Project, background_tasks: BackgroundTasks) -> Deployment:
+    deployment = Deployment(project_id=project.id, status=DeployStatus.pending)
+    db.add(deployment)
+    db.commit()
+    db.refresh(deployment)
+    background_tasks.add_task(run_deploy, db, project, deployment)
+    return deployment
+
+
+@app.post("/me/projects/{slug}/deploy-git", response_model=DeploymentOut)
+def deploy_my_project_from_git(
+    slug: str, background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Deploys the latest commit of the project's branch on demand — for the first deploy,
+    for projects added by URL (no push webhook), and for "deploy again" without a new push."""
+    project = db.query(Project).filter_by(slug=slug, owner_id=user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден или принадлежит другому пользователю")
+    if not project.repo_url:
+        raise HTTPException(status_code=400, detail="У проекта нет репозитория — загрузите ZIP-архив")
+    _require_active_trial_or_paid(user)
+
+    recent = datetime.now(timezone.utc) - timedelta(minutes=15)
+    for d in project.deployments:
+        created = d.created_at.replace(tzinfo=timezone.utc) if d.created_at and d.created_at.tzinfo is None else d.created_at
+        if d.status in _ACTIVE_DEPLOY_STATUSES and created and created > recent:
+            raise HTTPException(status_code=409, detail="Деплой уже идёт — дождитесь его завершения")
+    return _to_deployment_out(_start_git_deploy(db, project, background_tasks))
 
 
 @app.get("/me/projects", response_model=list[ProjectOut])

@@ -324,3 +324,128 @@ def test_create_project_without_repo_source_is_valid(client):
     )
     assert r.status_code == 200, r.text
     assert r.json()["repo_url"] is None
+
+
+def test_list_repos_revoked_token_is_forgotten_and_reported(client, monkeypatch):
+    from app import github as gh, auth as auth_module
+    monkeypatch.setattr(auth_module, "JWT_SECRET", "test-secret-for-e2e")
+    monkeypatch.setattr(gh, "exchange_code", lambda code: "tok")
+    monkeypatch.setattr(gh, "fetch_username", lambda token: "revoked")
+    token = _register(client, email="revoked@example.com")
+    user_id = _user_id_from_me(client, token)
+    state = auth_module.create_github_connect_state(user_id)
+    client.get("/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is True
+
+    def revoked(_token):
+        raise gh.GithubAuthError("401")
+    monkeypatch.setattr(gh, "list_repos", revoked)
+
+    r = client.get("/me/github/repos", headers=_auth_headers(token))
+    assert r.status_code == 409
+    assert "заново" in r.json()["detail"]
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is False
+
+
+def test_list_repos_other_github_errors_stay_502(client, monkeypatch):
+    from app import github as gh, auth as auth_module
+    monkeypatch.setattr(auth_module, "JWT_SECRET", "test-secret-for-e2e")
+    monkeypatch.setattr(gh, "exchange_code", lambda code: "tok")
+    monkeypatch.setattr(gh, "fetch_username", lambda token: "someone")
+    token = _register(client, email="flaky@example.com")
+    state = auth_module.create_github_connect_state(_user_id_from_me(client, token))
+    client.get("/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
+
+    def flaky(_token):
+        raise gh.GithubError("rate limited")
+    monkeypatch.setattr(gh, "list_repos", flaky)
+    r = client.get("/me/github/repos", headers=_auth_headers(token))
+    assert r.status_code == 502
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is True
+
+
+def test_failed_commit_still_marks_the_deployment_failed(tmp_path):
+    """A broken DB transaction during a deploy must not leave the deployment stuck in 'building'."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app import pipeline
+    from app.db import Base
+    from app.models import DeployStatus, Deployment, Project
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'p.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine, autoflush=False)()
+    try:
+        project = Project(slug="stuck-one")
+        db.add(project); db.commit()
+        dep = Deployment(project_id=project.id, status=DeployStatus.building, log="→ Собираю образ...\n")
+        db.add(dep); db.commit()
+        dep.log += "uncommitted line\n"          # pending change from the broken transaction
+        pipeline._mark_failed(db, dep, "✗ Ошибка деплоя: boom")
+        fresh = db.query(Deployment).filter_by(id=dep.id).first()
+        assert fresh.status == DeployStatus.failed
+        assert "boom" in fresh.log and "Собираю образ" in fresh.log
+        assert "uncommitted" not in fresh.log
+    finally:
+        db.close()
+
+
+# ---------- first deploy starts by itself / deploy-git ----------
+
+@pytest.fixture
+def auto_deploy(monkeypatch):
+    from app import config, main
+    monkeypatch.setattr(config, "AUTO_DEPLOY_ON_CREATE", True)
+    calls = []
+    monkeypatch.setattr(main, "run_deploy", lambda db, project, deployment: calls.append((project.slug, deployment.id)))
+    return calls
+
+
+def test_project_from_repo_url_starts_first_deploy(client, auto_deploy):
+    token = _register(client, email="first@example.com")
+    r = client.post("/me/projects", headers=_auth_headers(token),
+                    json={"slug": "site1", "repo_url": "https://github.com/someone/site.git", "branch": "main", "kind": "site"})
+    assert r.status_code == 200
+    assert [c[0] for c in auto_deploy] == ["site1"]
+    deps = client.get("/me/projects/site1/deployments", headers=_auth_headers(token)).json()
+    assert len(deps) == 1
+
+
+def test_project_without_repo_does_not_deploy_on_create(client, auto_deploy):
+    token = _register(client, email="zip@example.com")
+    r = client.post("/me/projects", headers=_auth_headers(token), json={"slug": "zipproj", "branch": "main", "kind": "site"})
+    assert r.status_code == 200
+    assert auto_deploy == []
+
+
+def test_deploy_git_endpoint(client, auto_deploy):
+    token = _register(client, email="manual@example.com")
+    h = _auth_headers(token)
+    client.post("/me/projects", headers=h, json={"slug": "nogit", "branch": "main", "kind": "site"})
+    assert client.post("/me/projects/nogit/deploy-git", headers=h).status_code == 400   # nothing to clone
+
+    assert client.post("/me/projects/missing/deploy-git", headers=h).status_code == 404
+    h = _auth_headers(_register(client, email="manual2@example.com"))   # Free plan allows one project per user
+    client.post("/me/projects", headers=h, json={"slug": "withgit", "repo_url": "https://github.com/a/b.git", "branch": "main", "kind": "site"})
+    # the creation deploy is still "pending" (our stub never finishes it) -> a second one is refused
+    r = client.post("/me/projects/withgit/deploy-git", headers=h)
+    assert r.status_code == 409 and "уже идёт" in r.json()["detail"]
+
+
+def test_deploy_git_runs_again_after_previous_finished(client, auto_deploy):
+    from app import main
+    from app.models import DeployStatus, Deployment
+    token = _register(client, email="again@example.com")
+    h = _auth_headers(token)
+    client.post("/me/projects", headers=h, json={"slug": "again", "repo_url": "https://github.com/a/b.git", "branch": "main", "kind": "site"})
+    from app.db import get_db
+    db = next(main.app.dependency_overrides[get_db]())
+    try:
+        for d in db.query(Deployment).all():
+            d.status = DeployStatus.running
+        db.commit()
+    finally:
+        db.close()
+    r = client.post("/me/projects/again/deploy-git", headers=h)
+    assert r.status_code == 200 and len(auto_deploy) == 2
