@@ -17,6 +17,10 @@ class GithubError(Exception):
     pass
 
 
+class GithubAuthError(GithubError):
+    """The stored token no longer works (revoked in GitHub settings, app removed...)."""
+
+
 def authorize_url(state: str) -> str:
     if not GITHUB_CLIENT_ID:
         raise GithubError(
@@ -69,14 +73,23 @@ def fetch_username(access_token: str) -> str:
 
 def list_repos(access_token: str) -> list[dict]:
     """Returns the user's repos (owned + collaborator), most recently pushed first."""
-    response = requests.get(
-        f"{GITHUB_API}/user/repos",
-        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
-        params={"per_page": 100, "sort": "pushed", "affiliation": "owner,collaborator"},
-        timeout=15,
-    )
+    try:
+        response = requests.get(
+            f"{GITHUB_API}/user/repos",
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
+            params={"per_page": 100, "sort": "pushed", "affiliation": "owner,collaborator"},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise GithubError(f"GitHub сейчас недоступен, попробуйте позже ({type(exc).__name__})")
+    if response.status_code == 401:
+        raise GithubAuthError("GitHub отклонил токен (401): доступ отозван или истёк")
     if response.status_code >= 300:
-        raise GithubError(f"Не удалось получить список репозиториев: {response.status_code}")
+        try:
+            reason = response.json().get("message", "")
+        except ValueError:
+            reason = ""
+        raise GithubError(f"Не удалось получить список репозиториев: {response.status_code} {reason}".strip())
     return response.json()
 
 

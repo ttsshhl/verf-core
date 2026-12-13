@@ -59,6 +59,23 @@ def storage_hints(src: Path, kind: str) -> list[str]:
     ]
 
 
+def _mark_failed(db: Session, deployment: Deployment, message: str) -> None:
+    """Records a failed deployment. If the failure itself was a broken DB
+    transaction (e.g. SQLite "database is locked" during a commit), the session
+    must be rolled back first — otherwise writing the failure raises again and
+    the deployment is left stuck in "building" with no explanation."""
+    try:
+        db.rollback()
+    except Exception:
+        pass
+    try:
+        deployment.log = (deployment.log or "") + message + "\n"
+        deployment.status = DeployStatus.failed
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def _run_pipeline(db: Session, project: Project, deployment: Deployment, get_source) -> None:
     """Shared build+run steps once the source code is on disk in
     builder.project_dir(project.slug) — `get_source` is the only part that
@@ -145,14 +162,15 @@ def _run_pipeline(db: Session, project: Project, deployment: Deployment, get_sou
                 set_status(DeployStatus.failed)
 
     except BuildError as exc:
-        log(f"✗ Ошибка сборки: {exc}")
-        set_status(DeployStatus.failed)
+        _mark_failed(db, deployment, f"✗ Ошибка сборки: {exc}")
     except Exception as exc:  # deployer.DeployError and anything unexpected
-        log(f"✗ Ошибка деплоя: {exc}")
-        set_status(DeployStatus.failed)
+        _mark_failed(db, deployment, f"✗ Ошибка деплоя: {exc}")
     finally:
-        deployment.finished_at = datetime.now(timezone.utc)
-        db.commit()
+        try:
+            deployment.finished_at = datetime.now(timezone.utc)
+            db.commit()
+        except Exception:
+            db.rollback()
 
 
 class RestartError(Exception):

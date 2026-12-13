@@ -1333,6 +1333,12 @@ async function refreshGithubStatus(){
       }
     }catch(err){
       showToast(err.message, true);
+      if(/подключите github заново/i.test(err.message || '')){
+        // the server dropped a revoked token: show "Подключить GitHub" again
+        currentUser.github_connected = false;
+        currentUser.github_username = null;
+        refreshGithubStatus();
+      }
     }
   }else{
     connectBlock.style.display = 'block';

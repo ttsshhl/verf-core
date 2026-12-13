@@ -127,3 +127,4 @@ def test_storage_hints_explain_persistence_for_code_projects(tmp_path):
 def test_storage_hints_silent_for_static(tmp_path):
     from app.pipeline import storage_hints
     assert storage_hints(tmp_path, "static") == []
+

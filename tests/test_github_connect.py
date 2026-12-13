@@ -324,3 +324,68 @@ def test_create_project_without_repo_source_is_valid(client):
     )
     assert r.status_code == 200, r.text
     assert r.json()["repo_url"] is None
+
+
+def test_list_repos_revoked_token_is_forgotten_and_reported(client, monkeypatch):
+    from app import github as gh, auth as auth_module
+    monkeypatch.setattr(auth_module, "JWT_SECRET", "test-secret-for-e2e")
+    monkeypatch.setattr(gh, "exchange_code", lambda code: "tok")
+    monkeypatch.setattr(gh, "fetch_username", lambda token: "revoked")
+    token = _register(client, email="revoked@example.com")
+    user_id = _user_id_from_me(client, token)
+    state = auth_module.create_github_connect_state(user_id)
+    client.get("/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is True
+
+    def revoked(_token):
+        raise gh.GithubAuthError("401")
+    monkeypatch.setattr(gh, "list_repos", revoked)
+
+    r = client.get("/me/github/repos", headers=_auth_headers(token))
+    assert r.status_code == 409
+    assert "заново" in r.json()["detail"]
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is False
+
+
+def test_list_repos_other_github_errors_stay_502(client, monkeypatch):
+    from app import github as gh, auth as auth_module
+    monkeypatch.setattr(auth_module, "JWT_SECRET", "test-secret-for-e2e")
+    monkeypatch.setattr(gh, "exchange_code", lambda code: "tok")
+    monkeypatch.setattr(gh, "fetch_username", lambda token: "someone")
+    token = _register(client, email="flaky@example.com")
+    state = auth_module.create_github_connect_state(_user_id_from_me(client, token))
+    client.get("/auth/github/callback", params={"code": "c", "state": state}, follow_redirects=False)
+
+    def flaky(_token):
+        raise gh.GithubError("rate limited")
+    monkeypatch.setattr(gh, "list_repos", flaky)
+    r = client.get("/me/github/repos", headers=_auth_headers(token))
+    assert r.status_code == 502
+    assert client.get("/me", headers=_auth_headers(token)).json()["github_connected"] is True
+
+
+def test_failed_commit_still_marks_the_deployment_failed(tmp_path):
+    """A broken DB transaction during a deploy must not leave the deployment stuck in 'building'."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app import pipeline
+    from app.db import Base
+    from app.models import DeployStatus, Deployment, Project
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'p.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine, autoflush=False)()
+    try:
+        project = Project(slug="stuck-one")
+        db.add(project); db.commit()
+        dep = Deployment(project_id=project.id, status=DeployStatus.building, log="→ Собираю образ...\n")
+        db.add(dep); db.commit()
+        dep.log += "uncommitted line\n"          # pending change from the broken transaction
+        pipeline._mark_failed(db, dep, "✗ Ошибка деплоя: boom")
+        fresh = db.query(Deployment).filter_by(id=dep.id).first()
+        assert fresh.status == DeployStatus.failed
+        assert "boom" in fresh.log and "Собираю образ" in fresh.log
+        assert "uncommitted" not in fresh.log
+    finally:
+        db.close()

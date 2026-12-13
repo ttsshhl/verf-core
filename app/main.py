@@ -244,11 +244,21 @@ def disconnect_github(user: User = Depends(get_current_user), db: Session = Depe
 
 
 @app.get("/me/github/repos", response_model=list[GithubRepoOut])
-def list_my_github_repos(user: User = Depends(get_current_user)):
+def list_my_github_repos(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if not user.github_token:
         raise HTTPException(status_code=400, detail="GitHub не подключён — сначала подключи аккаунт")
     try:
         repos = gh.list_repos(user.github_token)
+    except gh.GithubAuthError:
+        # The token was revoked (or the OAuth app removed) on GitHub's side. Forget it, so the
+        # cabinet offers "Подключить GitHub" again instead of failing on every load.
+        user.github_token = None
+        user.github_username = None
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail="Доступ к GitHub истёк или был отозван. Подключите GitHub заново.",
+        )
     except gh.GithubError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return [
