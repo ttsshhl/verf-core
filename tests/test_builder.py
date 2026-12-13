@@ -230,3 +230,61 @@ def test_clone_private_repo_failure_has_helpful_hint(tmp_path, monkeypatch):
         builder.clone_or_pull("priv1", "https://github.com/o/private.git", "main")
     assert "Подключить GitHub" in str(e.value)
     assert "could not read Username" in str(e.value)
+
+
+def _master_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "master-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "master"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    (repo / "main.py").write_text("print('hi')\n")
+    (repo / "requirements.txt").write_text("fastapi\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    return repo
+
+
+def test_clone_falls_back_to_default_branch_when_main_does_not_exist(tmp_path):
+    repo = _master_repo(tmp_path)
+    sha = builder.clone_or_pull("m1", f"file://{repo}", "main")
+    assert len(sha) == 40
+    assert (builder.project_dir("m1") / "main.py").exists()
+
+
+def test_missing_branch_on_redeploy_gives_a_clear_message(tmp_path):
+    repo = _master_repo(tmp_path)
+    builder.clone_or_pull("m2", f"file://{repo}", "master")
+    with pytest.raises(BuildError) as exc:
+        builder.clone_or_pull("m2", f"file://{repo}", "nope")
+    assert "Ветка «nope» не найдена" in str(exc.value)
+    assert "приватный" not in str(exc.value)
+
+
+def test_dead_token_falls_back_to_anonymous_clone_for_public_repos(tmp_path, monkeypatch):
+    """A revoked OAuth token makes GitHub reject even public repos; retry without it."""
+    calls = []
+
+    def fake_run(cmd, cwd=None, env=None):
+        with_token = "AUTHORIZATION" in (env or {}).get("GIT_CONFIG_VALUE_0", "")
+        calls.append(("token" if with_token else "anon", cmd[1]))
+        if cmd[1] == "clone":
+            if with_token:
+                raise BuildError("Command failed: git clone\nfatal: could not read Username for 'https://github.com': terminal prompts disabled")
+            Path(cmd[-1]).mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, stdout="a" * 40 + "\n", stderr="")
+
+    monkeypatch.setattr(builder, "_run", fake_run)
+    sha = builder.clone_or_pull("pub1", "https://github.com/o/public.git", "main", token="dead-token")
+    assert sha == "a" * 40
+    assert calls[:2] == [("token", "clone"), ("anon", "clone")]
+
+
+def test_dead_token_on_private_repo_still_gets_the_reconnect_hint(monkeypatch):
+    def fake_run(cmd, cwd=None, env=None):
+        raise BuildError("Command failed: git clone\nfatal: could not read Username for 'https://github.com': terminal prompts disabled")
+
+    monkeypatch.setattr(builder, "_run", fake_run)
+    with pytest.raises(BuildError) as exc:
+        builder.clone_or_pull("priv2", "https://github.com/o/private.git", "main", token="dead-token")
+    assert "подключите GitHub" in str(exc.value)
