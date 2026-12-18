@@ -834,7 +834,7 @@ function renderProjects(projects){
         </div>
         <a class="project-url" href="${p.url}" target="_blank" rel="noopener">${p.url.replace('https://','')}</a>
         <div class="project-actions">
-          ${p.repo_url ? '<button class="icon-btn" data-action="deploy-git" title="Забрать последний коммит из репозитория, собрать и запустить">▶ задеплоить</button>' : ''}
+          ${p.repo_url ? '<button class="icon-btn" data-action="deploy-git" title="Забрать последний коммит из репозитория, собрать и запустить">▶ задеплоить</button>' : `<button class="icon-btn" data-action="upload-zip" title="Загрузить новую версию проекта ZIP-архивом: код заменится, проект пересоберётся и запустится. Данные в /data сохраняются.">⬆ загрузить ZIP</button><input type="file" class="zip-input" accept=".zip,application/zip" hidden>`}
           <button class="icon-btn" data-action="restart" title="Перезапустить с актуальными переменными окружения, без пересборки">↻ перезапустить</button>
           <button class="icon-btn" data-action="toggle">детали</button>
           <button class="icon-btn" data-action="delete" style="color:var(--danger); border-color:var(--danger);">удалить</button>
@@ -944,6 +944,12 @@ document.getElementById('projects-list').addEventListener('click', async (e) => 
         box.innerHTML = `<span style="font-size:12.5px; color:var(--danger);">${err.message}</span>`;
       }
     }
+  }
+
+  if(e.target.dataset.action === 'upload-zip'){
+    const input = e.target.closest('.project-actions').querySelector('.zip-input');
+    if(input) input.click();
+    return;
   }
 
   if(e.target.dataset.action === 'deploy-git'){
@@ -1200,6 +1206,42 @@ document.getElementById('new-project-form').addEventListener('submit', async (e)
     showToast(err.message, true);
   }finally{
     btn.disabled = false;
+  }
+});
+
+// Обновление кода уже созданного проекта новым ZIP-архивом.
+document.getElementById('projects-list').addEventListener('change', async (e) => {
+  if(!e.target.classList || !e.target.classList.contains('zip-input')) return;
+  const input = e.target;
+  const file = input.files[0];
+  const card = input.closest('.project-card');
+  const slug = card && card.dataset.slug;
+  const btn = card && card.querySelector('[data-action="upload-zip"]');
+  input.value = '';
+  if(!file || !slug) return;
+  if(!file.name.toLowerCase().endsWith('.zip')){ showToast('Нужен ZIP-архив', true); return; }
+  if(!confirm(`Заменить код проекта «${slug}» архивом ${file.name}? Проект пересоберётся и перезапустится, данные в /data сохранятся.`)) return;
+
+  const label = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'загружаю…'; }
+  try{
+    const formData = new FormData();
+    formData.append('archive', file);
+    const res = await fetch(`${API}/me/projects/${slug}/deploy`, {
+      method: 'POST',
+      headers: {'Authorization': `Bearer ${token}`},
+      body: formData,
+    });
+    if(!res.ok){
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(fmtDetail(errBody.detail, 'Не удалось загрузить архив'));
+    }
+    showToast('Архив загружен, сборка запущена — ход смотри в «деталях» проекта');
+    loadProjects();
+  }catch(err){
+    showToast(err.message, true);
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = label; }
   }
 });
 

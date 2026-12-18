@@ -587,3 +587,16 @@ def test_sync_loop_activates_without_any_user_request(client, monkeypatch):
         await bt()
     asyncio.run(one_pass())
     assert client.get("/me", headers=h).json()["plan"] == "pro"
+
+
+def test_cabinet_has_zip_update_button_for_upload_projects():
+    """Projects created from a ZIP (no repo_url) get an «upload new ZIP» button
+    that posts to the existing /deploy endpoint; git projects keep «задеплоить»."""
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parent.parent / "cabinet" / "index.html").read_text(encoding="utf-8")
+    assert 'data-action="upload-zip"' in html
+    assert 'class="zip-input"' in html
+    assert "/me/projects/${slug}/deploy`" in html
+    # the git button must stay tied to repo_url
+    assert "p.repo_url ? '<button class=\"icon-btn\" data-action=\"deploy-git\"" in html
