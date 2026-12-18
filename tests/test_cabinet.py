@@ -600,3 +600,11 @@ def test_cabinet_has_zip_update_button_for_upload_projects():
     assert "/me/projects/${slug}/deploy`" in html
     # the git button must stay tied to repo_url
     assert "p.repo_url ? '<button class=\"icon-btn\" data-action=\"deploy-git\"" in html
+
+
+def test_cabinet_has_data_download_button():
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parent.parent / "cabinet" / "index.html").read_text(encoding="utf-8")
+    assert 'data-action="download-data"' in html
+    assert "/data/download`" in html

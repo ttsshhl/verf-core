@@ -153,3 +153,103 @@ def test_get_logs_floors_lines_at_1(client, monkeypatch):
     r = client.get("/me/projects/zero-lines-proj/logs?lines=0", headers=_auth_headers(token))
     assert r.status_code == 200
     assert captured["tail"] == 1
+
+
+# ---------- /data download ----------
+
+def _make_tar(files: dict) -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        d = tarfile.TarInfo("data"); d.type = tarfile.DIRTYPE; d.mode = 0o755
+        tar.addfile(d)
+        for name, content in files.items():
+            ti = tarfile.TarInfo(f"data/{name}")
+            ti.size = len(content)
+            tar.addfile(ti, io.BytesIO(content))
+        evil = tarfile.TarInfo("data/../evil.txt"); evil.size = 1
+        tar.addfile(evil, io.BytesIO(b"x"))
+        link = tarfile.TarInfo("data/link"); link.type = tarfile.SYMTYPE; link.linkname = "/etc/passwd"
+        tar.addfile(link)
+    return buf.getvalue()
+
+
+class _FakeContainer:
+    def __init__(self, tar_bytes):
+        self._tar = tar_bytes
+
+    def get_archive(self, path):
+        assert path == "/data"
+        chunks = [self._tar[i:i + 700] for i in range(0, len(self._tar), 700)]
+        return iter(chunks), {}
+
+
+class _FakeClient:
+    def __init__(self, container):
+        self.containers = self
+        self._c = container
+
+    def get(self, name):
+        if self._c is None:
+            raise RuntimeError("not found")
+        return self._c
+
+
+def test_download_data_returns_zip_with_files(client, monkeypatch, tmp_path):
+    import io
+    import zipfile
+
+    from app import deployer, main
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path / "ws")
+    tar = _make_tar({"bot.db": b"SQLITE" * 500, "sub/notes.json": b"{}"})
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(_FakeContainer(tar)))
+
+    token = _register(client, "dl-owner@example.com")
+    client.post("/me/projects", headers=_auth_headers(token), json={"slug": "dl-proj", "kind": "bot"})
+
+    r = client.get("/me/projects/dl-proj/data/download", headers=_auth_headers(token))
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/zip"
+    assert "dl-proj-data.zip" in r.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    names = set(zf.namelist())
+    assert "bot.db" in names and "sub/notes.json" in names
+    assert zf.read("bot.db") == b"SQLITE" * 500
+    assert not any("evil" in n or "link" in n for n in names)
+    # temp export removed after the response
+    assert not list((tmp_path / "ws" / ".exports").glob("*.zip"))
+
+
+def test_download_data_requires_ownership(client, monkeypatch):
+    token_a = _register(client, "dl-a@example.com")
+    token_b = _register(client, "dl-b@example.com")
+    client.post("/me/projects", headers=_auth_headers(token_a), json={"slug": "dl-private", "kind": "bot"})
+    assert client.get("/me/projects/dl-private/data/download").status_code == 401
+    assert client.get("/me/projects/dl-private/data/download", headers=_auth_headers(token_b)).status_code == 404
+
+
+def test_download_data_empty_missing_and_too_large(client, monkeypatch, tmp_path):
+    from app import deployer, main
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path / "ws")
+    token = _register(client, "dl-edge@example.com")
+    client.post("/me/projects", headers=_auth_headers(token), json={"slug": "dl-edge", "kind": "bot"})
+    h = _auth_headers(token)
+
+    # no container yet
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(None))
+    assert client.get("/me/projects/dl-edge/data/download", headers=h).status_code == 404
+
+    # empty /data
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(_FakeContainer(_make_tar({}))))
+    r = client.get("/me/projects/dl-edge/data/download", headers=h)
+    assert r.status_code == 404 and "пуста" in r.json()["detail"]
+
+    # over the size cap
+    monkeypatch.setattr(main, "MAX_DATA_DOWNLOAD_MB", 0)
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(_FakeContainer(_make_tar({"big.db": b"x" * 10}))))
+    assert client.get("/me/projects/dl-edge/data/download", headers=h).status_code == 413
+    assert not list((tmp_path / "ws" / ".exports").glob("*.zip"))

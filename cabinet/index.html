@@ -835,6 +835,7 @@ function renderProjects(projects){
         <a class="project-url" href="${p.url}" target="_blank" rel="noopener">${p.url.replace('https://','')}</a>
         <div class="project-actions">
           ${p.repo_url ? '<button class="icon-btn" data-action="deploy-git" title="Забрать последний коммит из репозитория, собрать и запустить">▶ задеплоить</button>' : `<button class="icon-btn" data-action="upload-zip" title="Загрузить новую версию проекта ZIP-архивом: код заменится, проект пересоберётся и запустится. Данные в /data сохраняются.">⬆ загрузить ZIP</button><input type="file" class="zip-input" accept=".zip,application/zip" hidden>`}
+          <button class="icon-btn" data-action="download-data" title="Скачать архив папки /data проекта (база данных и файлы). Для SQLite надёжнее сначала остановить бота.">⬇ данные</button>
           <button class="icon-btn" data-action="restart" title="Перезапустить с актуальными переменными окружения, без пересборки">↻ перезапустить</button>
           <button class="icon-btn" data-action="toggle">детали</button>
           <button class="icon-btn" data-action="delete" style="color:var(--danger); border-color:var(--danger);">удалить</button>
@@ -944,6 +945,36 @@ document.getElementById('projects-list').addEventListener('click', async (e) => 
         box.innerHTML = `<span style="font-size:12.5px; color:var(--danger);">${err.message}</span>`;
       }
     }
+  }
+
+  if(e.target.dataset.action === 'download-data'){
+    const btn = e.target;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'собираю…';
+    try{
+      const res = await fetch(`${API}/me/projects/${slug}/data/download`, {headers: {'Authorization': `Bearer ${token}`}});
+      if(!res.ok){
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(fmtDetail(errBody.detail, 'Не удалось скачать данные'));
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}-data.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      showToast('Архив с данными скачан');
+    }catch(err){
+      showToast(err.message, true);
+    }finally{
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+    return;
   }
 
   if(e.target.dataset.action === 'upload-zip'){

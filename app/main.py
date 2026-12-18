@@ -10,14 +10,15 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, Header, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
 import app.config as app_config
 from app import auth, billing, github as gh, notifications, alerts, trial
 from app.config import (
     ADMIN_API_KEY, DOMAIN_SUFFIX, PLAN_PROJECT_LIMITS, GITHUB_CONNECT_NONCE_TTL_SECONDS,
-    MAX_UPLOAD_SIZE_MB, WORKSPACE_DIR,
+    MAX_UPLOAD_SIZE_MB, MAX_DATA_DOWNLOAD_MB, WORKSPACE_DIR,
 )
 from app.db import get_db, init_db
 from app.models import Project, Deployment, DeployStatus, User, Subscription, SubscriptionStatus
@@ -428,6 +429,53 @@ def get_my_deployment(deployment_id: str, user: User = Depends(get_current_user)
     if not deployment or not deployment.project or deployment.project.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Деплой не найден")
     return _to_deployment_out(deployment)
+
+
+@app.get("/me/projects/{slug}/data/download")
+def download_project_data(slug: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """ZIP of the project's persistent /data folder (bot database, files) so
+    owners can take a copy of what their project has accumulated. A live
+    SQLite file may be mid-write — the cabinet says to stop the bot first for
+    a guaranteed-consistent copy."""
+    import os
+    import tempfile
+
+    project = db.query(Project).filter_by(slug=slug, owner_id=user.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден или принадлежит другому пользователю")
+
+    from app import deployer
+
+    export_dir = WORKSPACE_DIR / ".exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{project.slug}-", suffix=".zip", dir=export_dir)
+    os.close(fd)
+
+    def _cleanup():
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+    try:
+        files = deployer.export_data_zip(project.slug, tmp_name, MAX_DATA_DOWNLOAD_MB * 1024 * 1024)
+    except deployer.DataTooLarge as exc:
+        _cleanup()
+        raise HTTPException(status_code=413, detail=str(exc))
+    except deployer.DeployError as exc:
+        _cleanup()
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception:
+        _cleanup()
+        raise
+    if files == 0:
+        _cleanup()
+        raise HTTPException(status_code=404, detail="Папка /data пуста — проект пока ничего там не сохранил")
+
+    return FileResponse(
+        tmp_name, media_type="application/zip", filename=f"{project.slug}-data.zip",
+        background=BackgroundTask(_cleanup),
+    )
 
 
 @app.get("/me/projects/{slug}/logs")
