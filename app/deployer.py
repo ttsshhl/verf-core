@@ -393,3 +393,87 @@ def get_container_logs(slug: str, tail: int = 200) -> str:
     except Exception as exc:
         raise DeployError(f"Не удалось получить логи: {exc}")
     return raw.decode("utf-8", errors="replace")
+
+
+class DataTooLarge(DeployError):
+    pass
+
+
+class _IterReader:
+    """File-like adapter over an iterator of byte chunks (docker get_archive
+    streams a tar), so tarfile can read it in streaming mode."""
+
+    def __init__(self, chunks):
+        self._it = iter(chunks)
+        self._buf = b""
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            out = [self._buf]
+            out.extend(self._it)
+            self._buf = b""
+            return b"".join(out)
+        while len(self._buf) < n:
+            try:
+                self._buf += next(self._it)
+            except StopIteration:
+                break
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+
+def export_data_zip(slug: str, dest, max_bytes: int) -> int:
+    """Pack the project's /data folder into a ZIP at `dest` so the owner can
+    download their bot's database / files from the cabinet. Reads straight out
+    of the project's container (running or stopped) — the same /data volume
+    that survives redeploys. Returns the number of files written.
+
+    Raises DataTooLarge if the uncompressed size exceeds `max_bytes`, and
+    DeployError if the container or folder can't be read.
+    """
+    import shutil
+    import tarfile
+    import zipfile
+
+    client = _client()
+    try:
+        container = client.containers.get(f"verf-{slug}")
+    except Exception:
+        raise DeployError("Контейнер проекта не найден — возможно, ещё не было ни одного успешного деплоя")
+    try:
+        stream, _stat = container.get_archive(DATA_MOUNT)
+    except Exception:
+        raise DeployError("Папка /data недоступна или пуста")
+
+    files = 0
+    total = 0
+    try:
+        with tarfile.open(fileobj=_IterReader(stream), mode="r|") as tar, zipfile.ZipFile(
+            dest, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zf:
+            for member in tar:
+                parts = [p for p in member.name.split("/") if p not in ("", ".")]
+                # first component is the "data" folder itself — drop it
+                rel_parts = parts[1:]
+                if not rel_parts or ".." in rel_parts:
+                    continue
+                rel = "/".join(rel_parts)
+                if member.isdir():
+                    zf.writestr(rel + "/", b"")
+                    continue
+                if not member.isfile():
+                    continue  # symlinks / devices are not exported
+                total += member.size
+                if total > max_bytes:
+                    raise DataTooLarge(f"Данные больше {max_bytes // (1024 * 1024)} МБ — слишком много для скачивания из кабинета")
+                src = tar.extractfile(member)
+                if src is None:
+                    continue
+                with zf.open(rel, "w") as out:
+                    shutil.copyfileobj(src, out)
+                files += 1
+    except DeployError:
+        raise
+    except Exception as exc:
+        raise DeployError(f"Не удалось собрать архив: {exc}")
+    return files

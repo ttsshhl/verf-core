@@ -10,6 +10,8 @@ WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 # deploy — generous enough for a real small project's source (not node_modules
 # or venv, which .verfignore/.gitignore-style filtering keeps out client-side).
 MAX_UPLOAD_SIZE_MB = int(os.getenv("VERF_MAX_UPLOAD_SIZE_MB", "50"))
+# Cap on the (uncompressed) size of a project's /data export from the cabinet.
+MAX_DATA_DOWNLOAD_MB = int(os.getenv("VERF_MAX_DATA_DOWNLOAD_MB", "300"))
 
 # --- Database ---
 DATABASE_URL = os.getenv("VERF_DATABASE_URL", f"sqlite:///{BASE_DIR / 'verf.db'}")
