@@ -253,3 +253,31 @@ def test_download_data_empty_missing_and_too_large(client, monkeypatch, tmp_path
     monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(_FakeContainer(_make_tar({"big.db": b"x" * 10}))))
     assert client.get("/me/projects/dl-edge/data/download", headers=h).status_code == 413
     assert not list((tmp_path / "ws" / ".exports").glob("*.zip"))
+
+
+def test_download_data_error_messages_are_specific(client, monkeypatch, tmp_path):
+    import docker.errors
+
+    from app import deployer, main
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path / "ws")
+    token = _register(client, "dl-err@example.com")
+    client.post("/me/projects", headers=_auth_headers(token), json={"slug": "dl-err", "kind": "bot"})
+    h = _auth_headers(token)
+
+    class Boom:
+        def __init__(self, exc):
+            self.exc = exc
+
+        def get_archive(self, path):
+            raise self.exc
+
+    monkeypatch.setattr(
+        deployer, "_client", lambda: _FakeClient(Boom(docker.errors.NotFound("no such file /data")))
+    )
+    r = client.get("/me/projects/dl-err/data/download", headers=h)
+    assert r.status_code == 404 and "перезапустить" in r.json()["detail"]
+
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(Boom(RuntimeError("proxy said 403"))))
+    r = client.get("/me/projects/dl-err/data/download", headers=h)
+    assert r.status_code == 404 and "proxy said 403" in r.json()["detail"]
