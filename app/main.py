@@ -470,7 +470,7 @@ def download_project_data(slug: str, user: User = Depends(get_current_user), db:
         raise
     if files == 0:
         _cleanup()
-        raise HTTPException(status_code=404, detail="Папка /data пуста — проект пока ничего там не сохранил")
+        raise HTTPException(status_code=404, detail="Пока нечего скачивать: в /data пусто, и рядом с кодом бот не сохранил файлов баз данных (.db, .sqlite, .json, .csv)")
 
     return FileResponse(
         tmp_name, media_type="application/zip", filename=f"{project.slug}-data.zip",

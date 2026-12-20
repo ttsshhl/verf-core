@@ -423,53 +423,43 @@ class _IterReader:
 
 
 def export_data_zip(slug: str, dest, max_bytes: int) -> int:
-    """Pack the project's /data folder into a ZIP at `dest` so the owner can
-    download their bot's database / files from the cabinet. Reads straight out
-    of the project's container (running or stopped) — the same /data volume
-    that survives redeploys. Returns the number of files written.
+    """Pack the project's data into a ZIP at `dest` so the owner can download
+    their bot's database / files from the cabinet. Reads straight out of the
+    project's container (running or stopped). Two sources:
 
-    Raises DataTooLarge if the uncompressed size exceeds `max_bytes`, and
-    DeployError if the container or folder can't be read.
+    * the persistent /data folder  -> `data/...` in the ZIP
+    * data-like files the app wrote next to its code (databases, JSON/CSV —
+      the same ones carry_over_data() preserves across redeploys; most beginner
+      bots keep their DB there, not in /data)  -> `app-files/<path>`
+
+    Returns the number of files written. Raises DataTooLarge if the
+    uncompressed size exceeds `max_bytes`, DeployError if nothing can be read.
     """
+    import logging
     import shutil
     import tarfile
     import zipfile
 
+    log = logging.getLogger("verf.deployer")
     client = _client()
     try:
         container = client.containers.get(f"verf-{slug}")
     except Exception:
         raise DeployError("Контейнер проекта не найден — возможно, ещё не было ни одного успешного деплоя")
-    try:
-        stream, _stat = container.get_archive(DATA_MOUNT)
-    except Exception as exc:
-        import logging
-
-        logging.getLogger("verf.deployer").warning("get_archive(/data) failed for %s: %r", slug, exc)
-        try:
-            from docker.errors import NotFound
-        except Exception:  # pragma: no cover - docker package always present at runtime
-            NotFound = ()
-        if NotFound and isinstance(exc, NotFound):
-            raise DeployError(
-                "В контейнере проекта нет папки /data — он запущен по старой схеме. "
-                "Нажми «↻ перезапустить» (или задеплой заново) и попробуй снова"
-            )
-        raise DeployError(f"Не удалось прочитать /data из контейнера: {str(exc)[:200]}")
 
     files = 0
     total = 0
-    try:
-        with tarfile.open(fileobj=_IterReader(stream), mode="r|") as tar, zipfile.ZipFile(
-            dest, "w", compression=zipfile.ZIP_DEFLATED
-        ) as zf:
+
+    def _add_tar(zf, stream, prefix, strip_first):
+        nonlocal files, total
+        with tarfile.open(fileobj=_IterReader(stream), mode="r|") as tar:
             for member in tar:
                 parts = [p for p in member.name.split("/") if p not in ("", ".")]
-                # first component is the "data" folder itself — drop it
-                rel_parts = parts[1:]
-                if not rel_parts or ".." in rel_parts:
+                if strip_first:
+                    parts = parts[1:]
+                if not parts or ".." in parts:
                     continue
-                rel = "/".join(rel_parts)
+                rel = prefix + "/".join(parts)
                 if member.isdir():
                     zf.writestr(rel + "/", b"")
                     continue
@@ -484,8 +474,47 @@ def export_data_zip(slug: str, dest, max_bytes: int) -> int:
                 with zf.open(rel, "w") as out:
                     shutil.copyfileobj(src, out)
                 files += 1
+
+    try:
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            # 1) the persistent volume
+            try:
+                stream, _stat = container.get_archive(DATA_MOUNT)
+            except Exception as exc:
+                log.warning("get_archive(/data) failed for %s: %r", slug, exc)
+                stream = None
+                data_error = exc
+            if stream is not None:
+                _add_tar(zf, stream, "data/", strip_first=True)
+
+            # 2) data-like files written next to the code
+            try:
+                extra = runtime_data_paths(container)
+            except Exception as exc:
+                log.warning("diff failed for %s: %r", slug, exc)
+                extra = []
+            for path in extra:
+                try:
+                    chunks, _st = container.get_archive(path)
+                except Exception as exc:
+                    log.warning("get_archive(%s) failed for %s: %r", path, slug, exc)
+                    continue
+                # a single-file tar: member name is the basename
+                _add_tar(zf, chunks, "app-files/" + os.path.dirname(path).lstrip("/") + "/", strip_first=False)
     except DeployError:
         raise
     except Exception as exc:
         raise DeployError(f"Не удалось собрать архив: {exc}")
+
+    if files == 0 and stream is None:
+        try:
+            from docker.errors import NotFound
+        except Exception:  # pragma: no cover
+            NotFound = ()
+        if NotFound and isinstance(data_error, NotFound):
+            raise DeployError(
+                "В контейнере проекта нет папки /data — он запущен по старой схеме. "
+                "Нажми «↻ перезапустить» (или задеплой заново) и попробуй снова"
+            )
+        raise DeployError(f"Не удалось прочитать /data из контейнера: {str(data_error)[:200]}")
     return files
