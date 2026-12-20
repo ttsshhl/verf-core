@@ -442,8 +442,20 @@ def export_data_zip(slug: str, dest, max_bytes: int) -> int:
         raise DeployError("Контейнер проекта не найден — возможно, ещё не было ни одного успешного деплоя")
     try:
         stream, _stat = container.get_archive(DATA_MOUNT)
-    except Exception:
-        raise DeployError("Папка /data недоступна или пуста")
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("verf.deployer").warning("get_archive(/data) failed for %s: %r", slug, exc)
+        try:
+            from docker.errors import NotFound
+        except Exception:  # pragma: no cover - docker package always present at runtime
+            NotFound = ()
+        if NotFound and isinstance(exc, NotFound):
+            raise DeployError(
+                "В контейнере проекта нет папки /data — он запущен по старой схеме. "
+                "Нажми «↻ перезапустить» (или задеплой заново) и попробуй снова"
+            )
+        raise DeployError(f"Не удалось прочитать /data из контейнера: {str(exc)[:200]}")
 
     files = 0
     total = 0
