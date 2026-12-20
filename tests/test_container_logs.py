@@ -177,12 +177,28 @@ def _make_tar(files: dict) -> bytes:
 
 
 class _FakeContainer:
-    def __init__(self, tar_bytes):
+    def __init__(self, tar_bytes, extra=None):
         self._tar = tar_bytes
+        self._extra = extra or {}  # path -> content, files written next to the code
+
+    def diff(self):
+        return [{"Path": p, "Kind": 1} for p in self._extra]
 
     def get_archive(self, path):
-        assert path == "/data"
-        chunks = [self._tar[i:i + 700] for i in range(0, len(self._tar), 700)]
+        import io
+        import tarfile
+
+        if path == "/data":
+            tar = self._tar
+        else:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as t:
+                content = self._extra[path]
+                ti = tarfile.TarInfo(path.rsplit("/", 1)[-1])
+                ti.size = len(content)
+                t.addfile(ti, io.BytesIO(content))
+            tar = buf.getvalue()
+        chunks = [tar[i:i + 700] for i in range(0, len(tar), 700)]
         return iter(chunks), {}
 
 
@@ -216,8 +232,8 @@ def test_download_data_returns_zip_with_files(client, monkeypatch, tmp_path):
     assert "dl-proj-data.zip" in r.headers["content-disposition"]
     zf = zipfile.ZipFile(io.BytesIO(r.content))
     names = set(zf.namelist())
-    assert "bot.db" in names and "sub/notes.json" in names
-    assert zf.read("bot.db") == b"SQLITE" * 500
+    assert "data/bot.db" in names and "data/sub/notes.json" in names
+    assert zf.read("data/bot.db") == b"SQLITE" * 500
     assert not any("evil" in n or "link" in n for n in names)
     # temp export removed after the response
     assert not list((tmp_path / "ws" / ".exports").glob("*.zip"))
@@ -246,7 +262,7 @@ def test_download_data_empty_missing_and_too_large(client, monkeypatch, tmp_path
     # empty /data
     monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(_FakeContainer(_make_tar({}))))
     r = client.get("/me/projects/dl-edge/data/download", headers=h)
-    assert r.status_code == 404 and "пуста" in r.json()["detail"]
+    assert r.status_code == 404 and "нечего скачивать" in r.json()["detail"]
 
     # over the size cap
     monkeypatch.setattr(main, "MAX_DATA_DOWNLOAD_MB", 0)
@@ -281,3 +297,25 @@ def test_download_data_error_messages_are_specific(client, monkeypatch, tmp_path
     monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(Boom(RuntimeError("proxy said 403"))))
     r = client.get("/me/projects/dl-err/data/download", headers=h)
     assert r.status_code == 404 and "proxy said 403" in r.json()["detail"]
+
+
+def test_download_includes_files_written_next_to_code(client, monkeypatch, tmp_path):
+    """Most bots keep their DB beside the code, not in /data — those files must
+    be in the archive (under app-files/) even when /data is empty."""
+    import io
+    import zipfile
+
+    from app import deployer, main
+
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path / "ws")
+    container = _FakeContainer(_make_tar({}), extra={"/app/bot.db": b"USERS" * 100, "/app/state/users.json": b"[1]"})
+    monkeypatch.setattr(deployer, "_client", lambda: _FakeClient(container))
+
+    token = _register(client, "dl-next@example.com")
+    client.post("/me/projects", headers=_auth_headers(token), json={"slug": "dl-next", "kind": "bot"})
+
+    r = client.get("/me/projects/dl-next/data/download", headers=_auth_headers(token))
+    assert r.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    assert zf.read("app-files/app/bot.db") == b"USERS" * 100
+    assert zf.read("app-files/app/state/users.json") == b"[1]"
